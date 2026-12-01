@@ -3,6 +3,7 @@ Serves the COS3 UI and the API that starts/stops NOS3. Run it with `python3 main
 """
 import json
 import re
+from datetime import datetime, timezone
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -13,6 +14,8 @@ from server.commands.sender import CommandSender, ConfirmationRequired, Validati
 from server.commands.validation import validate
 from server.components import CommandPath, UnknownComponent, component_for
 from server.cosmos_client import CosmosError, CosmosJSONAPIClient, CosmosRejected, CosmosUnavailable, NotAuthenticated
+from server.events import events
+from server.mission_config import custom
 from server.mission_config import custom, saved
 from server.mission_config.current import load_enabled_components
 from server.mission_config.default import ConfigError, load_default_config
@@ -99,8 +102,43 @@ class Handler(SimpleHTTPRequestHandler):
         elif match := TELEMETRY.match(path):
             query = parse_qs(urlsplit(self.path).query)
             self._telemetry(match["key"], query.get("packet", ["data"])[0], query.get("path", ["DEBUG"])[0])
+        elif path == "/api/events":
+            query = parse_qs(urlsplit(self.path).query)
+            self._events(query.get("since", ["0"])[0])
+        elif path == "/api/events/evs-status":
+            self._evs_status()
         else:
             self._send_json(404, {"error": "Not found"})
+
+    def _events(self, since):
+        """GET /api/events?since={id}: events newer than id `since` (flight, ground, limits).
+
+        Always 200: if a source can't reach COSMOS, its error is in "sources" and the page shows it.
+        Filtering by source, severity and text is done on the page.
+        """
+        try:
+            since = max(0, int(since))
+        except ValueError:
+            return self._send_json(400, {"error": "since must be a number"})
+        self._send_json(200, events.get_events(since=since))
+
+    def _set_events_start(self):
+        """POST /api/events/start {"start": "2026-11-28T19:00:00"}: read events again from
+        this time (UTC). The events in memory are cleared and loaded again from COSMOS."""
+        try:
+            text = str(self._read_json().get("start", "")).strip().replace("Z", "")
+            start = datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+            events.set_start_time(int(start.timestamp()) * 1_000_000_000)
+        except ValueError as err:
+            return self._send_json(400, {"error": f"Invalid start time: {err}"})
+        self._send_json(200, events.get_events(since=0, limit=0))
+
+    def _evs_status(self):
+        """GET /api/events/evs-status: counters of the flight event service (CFE_EVS_TLMPKT)."""
+        try:
+            self._send_json(200, events.get_evs_status())
+        except Exception as err:   # COSMOS down, not logged in, packet not loaded...
+            self._send_json(502, {"error": f"COSMOS request failed: {err}"})
 
     def _css_mode(self, change=False):
         """Retrieve or change the CSS data provider mode."""
@@ -293,6 +331,8 @@ class Handler(SimpleHTTPRequestHandler):
 
         if path == "/api/login":
             return self._login()
+        if path == "/api/events/start":
+            return self._set_events_start()
         if path == "/api/css/mode":
             return self._css_mode(change=True)
         if match := COMMAND_VALIDATE.match(path):
@@ -359,6 +399,7 @@ class Handler(SimpleHTTPRequestHandler):
             return self._send_json(401, {"error": "Wrong password."})
         except CosmosError as err:
             return self._send_cosmos_error(err)
+        events.set_password(password)   # The events readers log in with the same password
         self._send_json(200, {"loggedIn": True})
 
     def _read_json(self):
