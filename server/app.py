@@ -16,11 +16,13 @@ from server.components import CommandPath, UnknownComponent, component_for
 from server.cosmos_client import CosmosError, CosmosJSONAPIClient, CosmosRejected, CosmosUnavailable, NotAuthenticated
 from server.events import events
 from server.mission_config import custom
+from server.mission_config import custom, saved
 from server.mission_config.current import load_enabled_components
 from server.mission_config.default import ConfigError, load_default_config
 from server.settings import ALLOWED_HOSTS, HOST, PORT, ROOT_DIR
-from server.simulation import launcher
+from server.simulation import LaunchError, launcher
 from server.telemetry import reader as telemetry
+from server import css_mode
 
 UI_DIR = ROOT_DIR / "ui"
 PAGES_DIR = UI_DIR / "pages"
@@ -38,6 +40,7 @@ COMMAND = re.compile(r"^/api/commands/(?P<target>[A-Z0-9_]+)/(?P<name>[A-Z0-9_]+
 COMMAND_VALIDATE = re.compile(r"^/api/commands/(?P<target>[A-Z0-9_]+)/(?P<name>[A-Z0-9_]+)/validate$")
 RESEND = re.compile(r"^/api/history/(?P<id>\d+)/resend$")
 TELEMETRY = re.compile(r"^/api/telemetry/(?P<key>[a-z0-9_]+)$")
+SAVED_CONFIG = re.compile(r"^/api/configs/(?P<file>[A-Za-z0-9_.-]+\.json)$")
 
 
 def enabled_component_keys():
@@ -68,6 +71,8 @@ class Handler(SimpleHTTPRequestHandler):
 
         if path == "/api/status":
             self._send_json(200, launcher.status())
+        elif path == "/api/css/mode":
+            self._css_mode()
         elif path == "/api/history":
             self._send_json(200, {"commands": [r.to_dict() for r in history.list()]})
         elif path == "/api/session":
@@ -77,6 +82,13 @@ class Handler(SimpleHTTPRequestHandler):
                 self._send_json(200, load_default_config())
             except ConfigError as err:
                 self._send_json(500, {"error": str(err)})
+        elif path == "/api/configs":
+            self._send_json(200, {"configs": saved.list_saved()})
+        elif match := SAVED_CONFIG.match(path):
+            try:
+                self._send_json(200, saved.load(match["file"]))
+            except ValueError as err:
+                self._send_json(404, {"error": str(err)})
         elif path == "/api/components":
             try:
                 self._send_json(200, load_enabled_components())
@@ -128,6 +140,35 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception as err:   # COSMOS down, not logged in, packet not loaded...
             self._send_json(502, {"error": f"COSMOS request failed: {err}"})
 
+    def _css_mode(self, change=False):
+        """Retrieve or change the CSS data provider mode."""
+
+        if launcher.is_busy():
+            return self._send_json(
+                409, {"error": "Simulation is starting or stopping."}
+            )
+
+        if not self._component_enabled("css"):
+            return
+
+        try:
+            if change:
+                mode = self._read_json().get("mode")
+                result = css_mode.set_mode(mode)
+            else:
+                result = css_mode.get_mode()
+
+            self._send_json(200, result)
+
+        except ValueError as err:
+            self._send_json(400, {"error": str(err)})
+
+        except (OSError, RuntimeError) as err:
+            self._send_json(
+                503,
+                {"error": f"CSS switching provider unavailable: {err}"}
+            )
+    
     def _telemetry(self, key, packet, path):
         """GET /api/telemetry/{key}?packet=data|hk&path=DEBUG|RADIO: a packet's latest values, if the component is enabled."""
         try:
@@ -292,6 +333,8 @@ class Handler(SimpleHTTPRequestHandler):
             return self._login()
         if path == "/api/events/start":
             return self._set_events_start()
+        if path == "/api/css/mode":
+            return self._css_mode(change=True)
         if match := COMMAND_VALIDATE.match(path):
             return self._validate_command(match["target"], match["name"])
         if match := COMMAND.match(path):
@@ -299,14 +342,20 @@ class Handler(SimpleHTTPRequestHandler):
         if match := RESEND.match(path):
             return self._resend(int(match["id"]))
 
+        if path in ("/api/configs", "/api/pause", "/api/resume", "/api/speed"):
+            return self._sim_control(path)
+
         if path == "/api/launch":
-            # Optional body {"values": {...}} for a custom configuration; no body = default
+            # Optional body {"values": {...}, "missionName": "..."} for a custom configuration; no body = default
             try:
-                values = self._read_json().get("values")
+                body = self._read_json()
+                values = body.get("values")
                 values = custom.validate(values) if values is not None else None
-            except ValueError as err:
+                name = str(body.get("missionName") or "").strip() or (
+                    "Custom mission" if values is not None else load_default_config()["name"])
+            except (ValueError, ConfigError) as err:
                 return self._send_json(400, {"error": str(err)})
-            operation = ("starting", lambda: launcher.launch(values))
+            operation = ("starting", lambda: launcher.launch(values, name))
         elif path == "/api/stop":
             operation = ("stopping", launcher.stop)
         else:
@@ -318,6 +367,24 @@ class Handler(SimpleHTTPRequestHandler):
             self._send_json(202, {"state": launcher.state})
         else:
             self._send_json(409, {"error": "Busy"})
+
+    def _sim_control(self, path):
+        """POST /api/configs (save a configuration), /api/pause, /api/resume, /api/speed {speed}."""
+        try:
+            body = self._read_json()
+            if path == "/api/configs":
+                return self._send_json(201, saved.save(body.get("missionName"), body.get("values")))
+            if path == "/api/pause":
+                launcher.pause()
+            elif path == "/api/resume":
+                launcher.resume()
+            else:
+                launcher.set_speed(body.get("speed"))
+        except ValueError as err:
+            return self._send_json(400, {"error": str(err)})
+        except LaunchError as err:
+            return self._send_json(409, {"error": str(err)})
+        self._send_json(200, launcher.status())
 
     def _login(self):
         """Check the password with COSMOS via CosmosJSONAPIClient.authenticate."""
