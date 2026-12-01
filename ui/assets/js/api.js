@@ -126,6 +126,18 @@
       URL.revokeObjectURL(url);
     },
 
+    // Saved procedures: { procedures: [{ file, name, description, savedAt, steps, components }] }
+    procedures: () => request('GET', '/api/procedures'),
+    // One procedure: { name, description, savedAt, steps: [{ target, name, values, required }] }
+    procedure: (file) => request('GET', `/api/procedures/${encodeURIComponent(file)}`),
+    // Save: new file, or replace `file`. { file, procedure }, or { error }
+    saveProcedure: (procedure, file) => request('POST', '/api/procedures', { procedure, file: file || undefined }),
+    deleteProcedure: (file) => request('POST', `/api/procedures/${encodeURIComponent(file)}/delete`),
+    // { steps: [{ status, recordId, error }], completed }, or { error, status, steps } (400: steps can't be
+    // sent) / { confirm, status, steps } (409: hazards; run again with confirmHazardous = true)
+    runProcedure: (procedure, confirmHazardous = false) =>
+      request('POST', '/api/procedures/run', { procedure, confirmHazardous }),
+
     // Events newer than id `since` (server/events/events.py): { events, last_id, start_time,
     // generation, sources }, or { error, status }
     events: (since = 0) => request('GET', `/api/events?since=${encodeURIComponent(since)}`),

@@ -62,7 +62,9 @@
       value: value == null ? '' : String(value),
       error: error || null,
       errorId: `param-${p.name}-error`,
-      invalid: error ? 'true' : null
+      invalid: error ? 'true' : null,
+      cardCls: error ? 'bad' : '',
+      unitsOnly: !rangeLabel(p) && !!p.units
     };
 
     if (p.states) {
@@ -81,7 +83,7 @@
     } else if (p.dataType === 'FLOAT') {
       Object.assign(field, {type: 'text', inputmode: 'decimal', placeholder: 'Number'});
     } else if (p.dataType === 'BLOCK') {
-      Object.assign(field, {type: 'text', inputmode: 'text', placeholder: 'Hex bytes, e.g. 0A FF 3C', mono: true});
+      Object.assign(field, {type: 'text', inputmode: 'text', placeholder: 'Hex bytes, e.g. 0A FF 3C', mono: true, inputCls: 'mono'});
     } else {
       Object.assign(field, {type: 'text', inputmode: 'text', placeholder: ''});
     }
