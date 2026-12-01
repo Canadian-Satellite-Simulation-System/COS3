@@ -126,6 +126,12 @@
       URL.revokeObjectURL(url);
     },
 
+    // Events newer than id `since` (server/events/events.py): { events, last_id, start_time,
+    // generation, sources }, or { error, status }
+    events: (since = 0) => request('GET', `/api/events?since=${encodeURIComponent(since)}`),
+    // Read events again from this UTC time ("YYYY-MM-DDTHH:MM:SS"): same reply as events(), or { error, status }
+    setEventsStart: (start) => request('POST', '/api/events/start', { start }),
+
     // Retrieve the current CSS data provider mode.
     cssMode: () => request('GET', '/api/css/mode'),
 

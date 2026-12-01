@@ -30,6 +30,7 @@ PAGES_DIR = UI_DIR / "pages"
 MAX_BODY_BYTES = 64 * 1024
 
 cosmos = CosmosJSONAPIClient()
+events.use_client(cosmos)   # The events readers use the same COSMOS session
 catalog = CommandCatalog(cosmos)
 history = CommandHistory()
 sender = CommandSender(cosmos, catalog, history)
@@ -131,7 +132,7 @@ class Handler(SimpleHTTPRequestHandler):
             events.set_start_time(int(start.timestamp()) * 1_000_000_000)
         except ValueError as err:
             return self._send_json(400, {"error": f"Invalid start time: {err}"})
-        self._send_json(200, events.get_events(since=0, limit=0))
+        self._send_json(200, events.get_events())
 
     def _evs_status(self):
         """GET /api/events/evs-status: counters of the flight event service (CFE_EVS_TLMPKT)."""
@@ -399,7 +400,6 @@ class Handler(SimpleHTTPRequestHandler):
             return self._send_json(401, {"error": "Wrong password."})
         except CosmosError as err:
             return self._send_cosmos_error(err)
-        events.set_password(password)   # The events readers log in with the same password
         self._send_json(200, {"loggedIn": True})
 
     def _read_json(self):

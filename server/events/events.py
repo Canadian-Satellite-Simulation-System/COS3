@@ -19,10 +19,10 @@ time (set_start_time); by default it is DEFAULT_LOOKBACK_S before the server sta
 
 Python standard library only: nothing to pip install.
 
-Password: app.py passes it with set_password() when you log in to COS3. For the
-terminal test, the COSMOS_PASSWORD environment variable is used instead.
+COSMOS session: the readers use the COS3 COSMOS client that app.py passes to use_client(),
+so they work once you log in to COS3. If the session expires, they wait for the next login.
 
-Terminal test:  python3 -m server.events.events      (prints events as they arrive)
+Terminal test:  COSMOS_PASSWORD=... python3 -m server.events.events   (prints events as they arrive)
 """
 
 import base64
@@ -33,18 +33,15 @@ import socket
 import struct
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from collections import deque
 from datetime import datetime, timezone
 
-from server.settings import COSMOS_API_URL, COSMOS_AUTH_URL, COSMOS_URL
+from server.components import CommandPath
+from server.cosmos_client import NotAuthenticated
+from server.settings import COSMOS_SCOPE, COSMOS_URL
 
-COSMOS_PASSWORD = os.environ.get("COSMOS_PASSWORD", "")
-COSMOS_SCOPE = "DEFAULT"
-LINK = os.environ.get("COSMOS_LINK", "DEBUG")   # Target suffix: DEBUG or RADIO
-TIMEOUT_S = 15
+LINK = CommandPath(os.environ.get("COSMOS_LINK", "DEBUG"))   # Target suffix: DEBUG or RADIO
 
 DEFAULT_LOOKBACK_S = 24 * 3600   # Default start: 24 h before the server started
 MAX_EVENTS = 20000               # Events kept in memory (oldest dropped first)
@@ -54,13 +51,14 @@ CABLE_TIMEOUT_S = 30             # COSMOS pings every few seconds; silence this 
 
 # --- Sources ---------------------------------------------------------------------------
 
-FLIGHT_TARGET = f"CFS_{LINK}"
+SOURCES = ("flight", "ground", "limits")
+
+FLIGHT_TARGET = f"CFS_{LINK.value}"
 FLIGHT_PACKET = "CFE_EVS_PACKET"     # One packet = one event
 EVS_HK_PACKET = "CFE_EVS_TLMPKT"     # Event service counters
 FLIGHT_STREAM_KEY = f"DECOM__TLM__{FLIGHT_TARGET}__{FLIGHT_PACKET}__CONVERTED"
 
-# Severity scale shared by all sources, lowest to highest
-SEVERITIES = ["debug", "info", "warning", "error", "critical"]
+# Every source maps to one severity scale: debug, info, warning, error, critical
 
 FLIGHT_SEVERITY = {          # cFE EVS event types
     "DEBUG": "debug",
@@ -84,59 +82,22 @@ LIMITS_SEVERITY = {          # New limits state of the item
     "RED": "error", "RED_LOW": "error", "RED_HIGH": "error",
 }
 
-# --- COSMOS JSON API -------------------------------------------------------------------
+# --- COSMOS session ------------------------------------------------------------------------
 
-_token = None
-_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # Never proxy COSMOS
-
-
-def _post(url, body, headers=None):
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", **(headers or {})},
-    )
-    with _opener.open(req, timeout=TIMEOUT_S) as resp:
-        return resp.read().decode()
+_client = None     # The shared CosmosJSONAPIClient, set by use_client()
 
 
-def set_password(password):
-    """Called by app.py after a successful COS3 login, so no environment variable is needed."""
-    global COSMOS_PASSWORD, _token
-    COSMOS_PASSWORD = password
-    _token = None              # Log in again with the new password on the next request
+def use_client(client):
+    """Read events with this COSMOS client (app.py passes the one it logs in with)."""
+    global _client
+    _client = client
 
 
-def _login():
-    """COSMOS 5/6 expect {"token": <password>}."""
-    global _token
-    if not COSMOS_PASSWORD:
-        raise RuntimeError("Log in to COSMOS first.")
-    _token = _post(COSMOS_AUTH_URL, {"token": COSMOS_PASSWORD}).strip()
-    return _token
-
-
-def _call(method, *params, **kwargs):
-    """One JSON-RPC call. Logs in first, and once more if the token expired."""
-    for attempt in range(2):
-        if _token is None:
-            _login()
-        body = {"jsonrpc": "2.0", "method": method, "params": list(params), "id": 1,
-                "keyword_params": {"scope": COSMOS_SCOPE, **kwargs}}
-        try:
-            reply = json.loads(_post(COSMOS_API_URL, body, {"Authorization": _token}))
-        except urllib.error.HTTPError as e:
-            if e.code == 401 and attempt == 0:
-                _login()
-                continue
-            raise
-        if "error" in reply:
-            msg = reply["error"].get("message", "")
-            if ("Password is invalid" in msg or "Token is required" in msg) and attempt == 0:
-                _login()
-                continue
-            raise RuntimeError(f"COSMOS error in {method}: {msg}")
-        return reply["result"]
+def _token():
+    token = _client.token if _client else None
+    if token is None:
+        raise NotAuthenticated("Log in to COSMOS first.")
+    return token
 
 # --- Minimal WebSocket client (RFC 6455, text messages only) ----------------------------
 
@@ -209,8 +170,7 @@ class _WebSocket:
         else:
             header += bytes([0x80 | 127]) + struct.pack("!Q", n)
         mask = os.urandom(4)
-        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-        self.sock.sendall(header + mask + masked)
+        self.sock.sendall(header + mask + _apply_mask(mask, payload))
 
     def _read(self, n):
         while len(self.buffer) < n:
@@ -235,7 +195,7 @@ class _WebSocket:
             mask = self._read(4) if b2 & 0x80 else None
             payload = self._read(n)
             if mask:
-                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+                payload = _apply_mask(mask, payload)
 
             if opcode == 0x8:                       # Close
                 raise ConnectionError("WebSocket closed by COSMOS")
@@ -247,6 +207,11 @@ class _WebSocket:
             parts.append(payload)                   # Text (0x1) or continuation (0x0)
             if fin:
                 return b"".join(parts).decode(errors="replace")
+
+
+def _apply_mask(mask, payload):
+    """XOR a frame payload with its 4-byte mask (the same operation masks and unmasks)."""
+    return bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
 
 
 def _cable_url(token):
@@ -263,8 +228,7 @@ class _Restart(Exception):
 def _cable_session(source, identifier, after_confirm, on_data, gen):
     """Connect, subscribe to one COSMOS channel, and pass every data batch to on_data.
     Returns only by raising (connection lost, start time changed...)."""
-    global _token
-    token = _token or _login()
+    token = _token()
     identifier = json.dumps(identifier)
     with _WebSocket(_cable_url(token), CABLE_TIMEOUT_S) as ws:
         ws.send(json.dumps({"command": "subscribe", "identifier": identifier}))
@@ -283,8 +247,6 @@ def _cable_session(source, identifier, after_confirm, on_data, gen):
             if kind == "reject_subscription":
                 raise ConnectionError(f"COSMOS rejected the {source} subscription")
             if kind == "disconnect":
-                if data.get("reason") == "unauthorized":
-                    _token = None          # Log in again on the next attempt
                 raise ConnectionError(f"COSMOS disconnected: {data.get('reason')}")
             batch = data.get("message")
             if isinstance(batch, str):
@@ -306,11 +268,8 @@ _lock = threading.Lock()
 _started = False
 _start_ns = time.time_ns() - DEFAULT_LOOKBACK_S * 1_000_000_000
 _generation = 0          # Changes with the start time; readers from an older one stop
-_status = {   # Per source: is it working, and the last error if not
-    "flight": {"ok": False, "error": "Not started"},
-    "ground": {"ok": False, "error": "Not started"},
-    "limits": {"ok": False, "error": "Not started"},
-}
+# Per source: is it working, and the last error if not
+_status = {source: {"ok": False, "error": "Not started"} for source in SOURCES}
 # Per source: time (ns) of the last event stored and the events at exactly that time,
 # so a reconnection resumes where it stopped without storing anything twice
 _last = {}
@@ -459,7 +418,7 @@ def _limits_loop():
         offset = f"{_resume_ns('limits') // 1_000_000}-0"
         try:
             while gen == _generation:
-                events = _call("get_limits_events", offset, count=1000)
+                events = _client.call("get_limits_events", offset, count=1000)
                 _set_status("limits")
                 for off, event in events or []:
                     offset = off
@@ -529,36 +488,27 @@ def set_start_time(ns):
     start()
 
 
-def get_events(since=0, sources=None, min_severity=None, limit=None):
+def get_events(since=0):
     """Events newer than id `since`, in the order they were received.
-
-    sources       e.g. ["flight", "limits"]; None = all
-    min_severity  e.g. "warning" keeps warning, error and critical; None = all
-    """
+    The page filters them (source, severity, search) itself."""
     start()
-    floor = SEVERITIES.index(min_severity) if min_severity in SEVERITIES else 0
     with _lock:
-        rows = [e for e in _events
-                if e["id"] > since
-                and (not sources or e["source"] in sources)
-                and SEVERITIES.index(e["severity"]) >= floor]
+        rows = [e for e in _events if e["id"] > since]
         last_id = _events[-1]["id"] if _events else since
         start_ns, generation = _start_ns, _generation
     return {
-        "events": rows[-limit:] if limit else rows,
+        "events": rows,
         "last_id": last_id,          # Send back as `since` on the next request
         "start_time": _fmt_time(start_ns),
-        "start_ns": start_ns,
         "generation": generation,    # Changes when the start time changes
         "sources": dict(_status),    # Lets the page show "ground source unavailable"
-        "severities": SEVERITIES,
     }
 
 
 def get_evs_status():
     """Counters of the flight event service (CFE_EVS_TLMPKT), e.g. to spot lost events:
     if MESSAGESENDCOUNTER rose by 5 but only 3 flight events arrived, 2 were lost."""
-    packet = _call("get_tlm_packet", FLIGHT_TARGET, EVS_HK_PACKET)
+    packet = _client.get_tlm_packet(FLIGHT_TARGET, EVS_HK_PACKET)
     v = {name: value for name, value, _limit in packet}
     return {
         "target": FLIGHT_TARGET,
@@ -573,21 +523,3 @@ def get_evs_status():
         "command_count": v.get("COMMANDCOUNTER"),
         "command_error_count": v.get("COMMANDERRCOUNTER"),
     }
-
-
-if __name__ == "__main__":
-    # Terminal test: prints every new event, and the source status every 10 s
-    last, tick = 0, 0
-    try:
-        print(json.dumps(get_evs_status(), indent=2))
-    except Exception as err:
-        print("EVS counters unavailable:", err)
-    while True:
-        data = get_events(since=last)
-        for e in data["events"]:
-            print(f'{e["time"]}  {e["source"]:<6} {e["severity"]:<8} {e["origin"]}: {e["message"]}')
-        last = data["last_id"]
-        tick += 1
-        if tick % 10 == 0:
-            print("sources:", data["sources"], "from", data["start_time"])
-        time.sleep(1)

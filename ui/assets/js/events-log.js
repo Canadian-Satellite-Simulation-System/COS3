@@ -1,10 +1,10 @@
 /* Events & Logs page: toolbar (search, severity, source, start time) and the live events table.
 
-   Data: GET /api/events?since=<last id>  (server/events/events.py)
+   Data: COS3.api.events(since) -> GET /api/events?since=<last id>  (server/events/events.py)
    Every second the page asks only for events newer than the last one it has, keeps
    them here, and filters them in the browser, so changing a filter is instant.
 
-   Start time: POST /api/events/start {"start": "YYYY-MM-DDTHH:MM:SS"} (UTC). The server
+   Start time: COS3.api.setEventsStart -> POST /api/events/start {"start": "YYYY-MM-DDTHH:MM:SS"} (UTC). The server
    reads every source again from COSMOS from that time; this page then starts over.
 
    The toolbar and table live in one element that this file owns and puts into
@@ -15,7 +15,6 @@
   const POLL_MS = 1000;            // How often new events are requested
   const MAX_EVENTS = 20000;        // Events kept in the browser (oldest dropped)
   const PAGE_SIZE = 500;           // Rows per page (page 1 = newest)
-  const API_HEADERS = { 'X-COS3': '1' };   // Required by the server for every /api/ call
 
   const SEVERITIES = [
     { key: 'debug', label: 'DEBUG', ico: 'i i-info', style: 'border-style:dotted;opacity:.75;' },
@@ -134,8 +133,8 @@
     prevBtn = root.querySelector('.ev-prev');
     nextBtn = root.querySelector('.ev-next');
 
-    // Any filter change goes back to the newest page
-    const refilter = () => { state.page = 0; draw(); scroller.scrollTop = 0; };
+    const goTo = (page) => { state.page = page; draw(); scroller.scrollTop = 0; };
+    const refilter = () => goTo(0);     // Any filter change goes back to the newest page
 
     root.querySelector('.ev-search').addEventListener('input', (e) => {
       state.search = e.target.value.trim().toLowerCase();
@@ -154,7 +153,6 @@
         refilter();
       });
     });
-    const goTo = (page) => { state.page = page; draw(); scroller.scrollTop = 0; };
     prevBtn.addEventListener('click', () => goTo(Math.max(0, state.page - 1)));
     nextBtn.addEventListener('click', () => goTo(state.page + 1));
     // "change" fires once the date/time is complete, not on every keystroke
@@ -240,30 +238,23 @@
 
   async function setStart(value) {
     if (!value) return;
-    try {
-      const res = await fetch('/api/events/start', {
-        method: 'POST',
-        headers: { ...API_HEADERS, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ start: value })
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    const data = await COS3.api.setEventsStart(value);
+    if (data.error) {
+      state.startError = `Could not change the start time: ${data.error}`;
+      startInput.value = toInputValue(state.startTime);     // Back to the time in use
+    } else {
       state.startError = '';
       state.generation = data.generation;
       state.startTime = data.start_time;
       resetEvents();
-    } catch (err) {
-      state.startError = `Could not change the start time: ${err.message || err}`;
-      startInput.value = toInputValue(state.startTime);     // Back to the time in use
     }
     draw();
   }
 
   async function poll() {
     try {
-      const res = await fetch(`/api/events?since=${state.since}`, { headers: API_HEADERS });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      const data = await COS3.api.events(state.since);
+      if (data.error) throw new Error(data.error);
 
       // Start time changed (other tab) or server restarted (ids start over): start over
       if (data.generation !== state.generation || data.last_id < state.since) {
