@@ -105,6 +105,7 @@
     // missionName: shown in the header while the mission runs. Resolves to { error } if the server refuses the values.
     launch: (values, missionName) => request('POST', '/api/launch', { values: values || undefined, missionName }),
     stop: () => request('POST', '/api/stop'),
+    
     // Pause / resume / speed (one of 0.25 … 32) of the running simulation: resolve to the new status, or { error }
     pause: () => request('POST', '/api/pause'),
     resume: () => request('POST', '/api/resume'),
@@ -124,6 +125,13 @@
       a.remove();
       URL.revokeObjectURL(url);
     },
+
+    // Retrieve the current CSS data provider mode.
+    cssMode: () => request('GET', '/api/css/mode'),
+
+    // Switch between simulated and hardware CSS data.
+    setCssMode: (mode) => request('POST', '/api/css/mode', { mode }),
+
     // Latest values of a component's telemetry packet ('data' or 'hk'): { component, target, packet,
     // receivedCount, spacecraftTime, lastUpdate, rows, allItems }, or { error, status } (401 = log in to COSMOS)
     telemetry: (componentKey, packet = 'data', path = 'DEBUG') =>
