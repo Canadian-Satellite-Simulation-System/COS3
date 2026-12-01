@@ -19,6 +19,9 @@ from server.mission_config import custom
 from server.mission_config import custom, saved
 from server.mission_config.current import load_enabled_components
 from server.mission_config.default import ConfigError, load_default_config
+from server.procedures import runner as procedure_runner
+from server.procedures import store as procedures
+from server.procedures.model import parse as parse_procedure
 from server.settings import ALLOWED_HOSTS, HOST, PORT, ROOT_DIR
 from server.simulation import LaunchError, launcher
 from server.telemetry import reader as telemetry
@@ -30,6 +33,7 @@ PAGES_DIR = UI_DIR / "pages"
 MAX_BODY_BYTES = 64 * 1024
 
 cosmos = CosmosJSONAPIClient()
+events.use_client(cosmos)   # The events readers use the same COSMOS session
 catalog = CommandCatalog(cosmos)
 history = CommandHistory()
 sender = CommandSender(cosmos, catalog, history)
@@ -41,6 +45,8 @@ COMMAND_VALIDATE = re.compile(r"^/api/commands/(?P<target>[A-Z0-9_]+)/(?P<name>[
 RESEND = re.compile(r"^/api/history/(?P<id>\d+)/resend$")
 TELEMETRY = re.compile(r"^/api/telemetry/(?P<key>[a-z0-9_]+)$")
 SAVED_CONFIG = re.compile(r"^/api/configs/(?P<file>[A-Za-z0-9_.-]+\.json)$")
+PROCEDURE = re.compile(r"^/api/procedures/(?P<file>[A-Za-z0-9_.-]+\.json)$")
+PROCEDURE_DELETE = re.compile(r"^/api/procedures/(?P<file>[A-Za-z0-9_.-]+\.json)/delete$")
 
 
 def enabled_component_keys():
@@ -89,6 +95,13 @@ class Handler(SimpleHTTPRequestHandler):
                 self._send_json(200, saved.load(match["file"]))
             except ValueError as err:
                 self._send_json(404, {"error": str(err)})
+        elif path == "/api/procedures":
+            self._send_json(200, {"procedures": procedures.list_saved()})
+        elif match := PROCEDURE.match(path):
+            try:
+                self._send_json(200, procedures.load(match["file"]))
+            except ValueError as err:
+                self._send_json(404, {"error": str(err)})
         elif path == "/api/components":
             try:
                 self._send_json(200, load_enabled_components())
@@ -131,7 +144,7 @@ class Handler(SimpleHTTPRequestHandler):
             events.set_start_time(int(start.timestamp()) * 1_000_000_000)
         except ValueError as err:
             return self._send_json(400, {"error": f"Invalid start time: {err}"})
-        self._send_json(200, events.get_events(since=0, limit=0))
+        self._send_json(200, events.get_events())
 
     def _evs_status(self):
         """GET /api/events/evs-status: counters of the flight event service (CFE_EVS_TLMPKT)."""
@@ -253,6 +266,45 @@ class Handler(SimpleHTTPRequestHandler):
             return self._send_cosmos_error(err)
         self._send_json(200, {"record": record.to_dict()})
 
+    def _save_procedure(self):
+        """POST /api/procedures {procedure, file?}: save as a new file, or replace `file`."""
+        try:
+            body = self._read_json()
+            result = procedures.save(body.get("procedure"), body.get("file"))
+        except ValueError as err:
+            return self._send_json(400, {"error": str(err)})
+        self._send_json(200 if body.get("file") else 201, result)
+
+    def _delete_procedure(self, file):
+        """POST /api/procedures/{file}/delete"""
+        try:
+            procedures.delete(file)
+        except ValueError as err:
+            return self._send_json(404, {"error": str(err)})
+        self._send_json(200, {"deleted": file})
+
+    def _run_procedure(self):
+        """POST /api/procedures/run {procedure, confirmHazardous}: send the steps in order.
+        400 {error, steps} if a step can't be sent; 409 {confirm, steps} if hazards need confirming."""
+        try:
+            body = self._read_json()
+            procedure = parse_procedure(body.get("procedure"))
+            enabled = enabled_component_keys()
+        except ValueError as err:
+            return self._send_json(400, {"error": str(err)})
+        except ConfigError as err:
+            return self._send_json(500, {"error": str(err)})
+
+        try:
+            result = procedure_runner.run(procedure, catalog, sender, enabled, body.get("confirmHazardous") is True)
+        except procedure_runner.StepsInvalid as err:
+            return self._send_json(400, {"error": str(err), "steps": err.steps})
+        except procedure_runner.HazardsToConfirm as err:
+            return self._send_json(409, {"confirm": str(err), "steps": err.steps})
+        except CosmosError as err:
+            return self._send_cosmos_error(err)
+        self._send_json(200, result)
+
     def _find_command(self, target, name):
         """The command's definition if its component is enabled; otherwise sends an error and returns None."""
         key = component_for(target)
@@ -341,6 +393,12 @@ class Handler(SimpleHTTPRequestHandler):
             return self._send_command(match["target"], match["name"])
         if match := RESEND.match(path):
             return self._resend(int(match["id"]))
+        if path == "/api/procedures":
+            return self._save_procedure()
+        if match := PROCEDURE_DELETE.match(path):
+            return self._delete_procedure(match["file"])
+        if path == "/api/procedures/run":
+            return self._run_procedure()
 
         if path in ("/api/configs", "/api/pause", "/api/resume", "/api/speed"):
             return self._sim_control(path)
@@ -399,7 +457,6 @@ class Handler(SimpleHTTPRequestHandler):
             return self._send_json(401, {"error": "Wrong password."})
         except CosmosError as err:
             return self._send_cosmos_error(err)
-        events.set_password(password)   # The events readers log in with the same password
         self._send_json(200, {"loggedIn": True})
 
     def _read_json(self):

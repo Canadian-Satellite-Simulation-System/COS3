@@ -39,6 +39,7 @@ class CommandRecord:
     error: str = None
     hazardous_confirmed: bool = False
     resend_of: int = None  # id of the record this one re-sent
+    procedure: str = None  # name of the procedure that sent it
 
     def to_dict(self):
         # component: the key of the component that owns the target (None if unknown), so the UI can show its name

@@ -80,6 +80,12 @@ class CosmosJSONAPIClient:
     def authenticated(self):
         return self._token is not None
 
+    @property
+    def token(self):
+        """The session token (None before login). Also authenticates COSMOS WebSocket streams."""
+        with self._lock:
+            return self._token
+
     # JSON
 
     def call(self, method, *params, **keyword_params):

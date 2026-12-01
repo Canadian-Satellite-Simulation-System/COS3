@@ -1,0 +1,651 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=1440">
+  <title>COS3: Procedures</title>
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;display=swap"
+    rel="stylesheet" media="print" onload="this.media='all'">
+  <script src="assets/js/theme.js"></script>
+  <link rel="stylesheet" href="assets/css/style.css">
+  <link rel="stylesheet" href="assets/css/commands.css">
+  <style>
+    .proc {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 8px 10px;
+      border-radius: 4px;
+      border: 0;
+      background: none;
+      text-align: left;
+      cursor: pointer;
+      color: var(--txt);
+      font: 500 13px 'IBM Plex Sans', sans-serif
+    }
+
+    .proc small {
+      font-weight: 400;
+      font-size: 12px;
+      color: var(--txt-2)
+    }
+
+    .proc.on {
+      background: var(--accent);
+      color: var(--on-accent)
+    }
+
+    .proc.on small {
+      color: var(--on-accent)
+    }
+
+    .steps {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      overflow: auto;
+      min-height: 0;
+      flex: 1
+    }
+
+    .srow {
+      display: grid;
+      grid-template-columns: 22px minmax(0, 1fr) auto;
+      gap: 10px;
+      align-items: center;
+      padding: 8px 10px;
+      border: 1.5px solid var(--line);
+      border-radius: 4px;
+      background: var(--panel);
+      text-align: left;
+      cursor: pointer;
+      color: var(--txt);
+      font: 400 13px 'IBM Plex Sans', sans-serif
+    }
+
+    .srow.on {
+      border-color: var(--accent);
+      background: var(--soft)
+    }
+
+    .srow.bad {
+      border-color: var(--danger)
+    }
+
+    .srow .n {
+      color: var(--txt-2);
+      font-family: 'IBM Plex Mono', monospace
+    }
+
+    .srow .sub {
+      font-size: 12px;
+      color: var(--txt-2);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap
+    }
+
+    .lbl {
+      font-size: 12px;
+      color: var(--txt-2);
+      display: flex;
+      flex-direction: column;
+      gap: 4px
+    }
+
+    .check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px
+    }
+
+    .check input {
+      width: auto;
+      height: auto
+    }
+  </style>
+</head>
+
+<body>
+  <div id="app"></div>
+  <template id="page">
+    <div class="wf"
+      style="width:100%;height:100%;display:flex;flex-direction:column;background:var(--bg);overflow:hidden">
+      <div data-cos3="header" data-status="running"></div>
+      <div style="flex:1;display:flex;min-height:0">
+        <div data-cos3="nav" data-active="procedures"></div>
+        <main
+          style="flex:1;min-width:0;padding:20px 24px;box-sizing:border-box;display:flex;flex-direction:column;gap:16px">
+          <div class="row" style="gap:12px">
+            <h1 style="margin:0;font-size:22px">Procedures</h1>
+            <div style="flex:1"></div>
+            <template data-if="{{status}}">
+              <span role="status" class="{{statusCls}}" style="font-size:13px">{{status}}</span>
+            </template>
+            <template data-if="{{current}}">
+              <div class="row" style="gap:8px">
+                <template data-if="{{dirty}}"><span class="hint" style="font-size:12px">Unsaved changes</span></template>
+                <button class="btn sm" type="button" onClick="{{exportFile}}">Export</button>
+                <template data-if="{{current.file}}">
+                  <button class="btn sm" type="button" onClick="{{remove}}" disabled="{{busy}}">Delete</button>
+                </template>
+                <button class="btn sm" type="button" onClick="{{save}}" disabled="{{busy}}">Save</button>
+              </div>
+            </template>
+          </div>
+
+          <template data-if="{{confirm}}">
+            <div class="hazard confirm" role="alertdialog" aria-labelledby="confirm-title">
+              <div style="flex:1;min-width:0">
+                <strong id="confirm-title">Confirm hazardous steps</strong>
+                <template data-for="{{confirm}}" data-as="h">
+                  <div>Step {{h.n}} · <span class="mono">{{h.name}}</span>: {{h.reason}}</div>
+                </template>
+              </div>
+              <button class="btn sm" type="button" onClick="{{cancelConfirm}}">Cancel</button>
+              <button class="btn sm primary" type="button" onClick="{{acceptConfirm}}" disabled="{{busy}}">Run anyway</button>
+            </div>
+          </template>
+
+          <div style="flex:1;min-height:0;display:flex;gap:16px">
+            <section class="pnl" style="width:250px;flex:none" aria-label="Saved procedures">
+              <div class="row" style="gap:8px">
+                <span style="font-weight:600">Saved</span>
+                <div style="flex:1"></div>
+                <label class="btn sm" style="cursor:pointer">Import<input type="file" accept=".json,application/json" onChange="{{importFile}}" style="display:none"></label>
+              </div>
+              <span class="srch"><span class="i i-search"></span><input id="procedure-search" type="search" placeholder="Search procedures" aria-label="Search procedures"
+                value="{{query}}" onInput="{{search}}"></span>
+              <template data-if="{{listError}}">
+                <p role="alert" class="msg-err">{{listError}}</p>
+              </template>
+              <template data-if="{{listEmpty}}">
+                <p class="hint">No saved procedures yet.</p>
+              </template>
+              <div class="lst">
+                <template data-for="{{procs}}" data-as="p">
+                  <button class="proc {{p.cls}}" type="button" onClick="{{p.pick}}" title="{{p.description}}">{{p.name}}<small>{{p.meta}}</small></button>
+                </template>
+              </div>
+              <button class="btn" type="button" onClick="{{create}}" style="margin-top:auto;width:100%">New procedure</button>
+            </section>
+
+            <section class="pnl" style="width:440px;flex:none" aria-label="Procedure">
+              <template data-if="{{noProcedure}}">
+                <div style="margin:auto;text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center">
+                  <div style="font-weight:600">Create your first procedure</div>
+                  <p class="hint">A procedure sends a list of commands in order, from one or more components.</p>
+                  <button class="btn primary" type="button" onClick="{{create}}">New procedure</button>
+                </div>
+              </template>
+              <template data-if="{{current}}">
+                <label class="lbl">Name<input id="procedure-name" value="{{current.name}}" onInput="{{setName}}" onChange="{{markDirty}}" placeholder="Wheel checkout"></label>
+                <label class="lbl">Description<input id="procedure-description" value="{{current.description}}" onInput="{{setDescription}}" onChange="{{markDirty}}" placeholder="Spin up wheel 1 and enter B-dot mode"></label>
+                <div class="row" style="gap:10px">
+                  <span class="h">Steps</span>
+                  <span class="hint" style="font-size:12px">{{stepCount}}</span>
+                </div>
+                <template data-if="{{noSteps}}">
+                  <p class="hint">Add a command to start. Steps run in order; a required step must be sent for the run to go on.</p>
+                </template>
+                <div class="steps">
+                  <template data-for="{{steps}}" data-as="s">
+                    <button class="srow {{s.cls}}" type="button" onClick="{{s.pick}}">
+                      <span class="n">{{s.n}}</span>
+                      <span style="min-width:0">
+                        <div class="mono" style="overflow:hidden;text-overflow:ellipsis">{{s.name}}</div>
+                        <div class="sub">{{s.sub}}</div>
+                        <template data-if="{{s.problem}}"><div class="msg-err" style="font-size:12px">{{s.problem}}</div></template>
+                      </span>
+                      <span class="row" style="gap:6px">
+                        <template data-if="{{s.hazard}}"><span class="st">HAZARDOUS</span></template>
+                        <template data-if="{{s.statusLabel}}"><span class="stat {{s.status}}">{{s.statusLabel}}</span></template>
+                      </span>
+                    </button>
+                  </template>
+                  <button class="btn sm" type="button" onClick="{{startAdd}}" style="align-self:flex-start;flex:none">+ Add command</button>
+                </div>
+                <div class="cactions" style="display:flex">
+                  <button class="btn primary" type="button" onClick="{{run}}" disabled="{{cantRun}}"
+                    style="flex:1;height:44px;font-size:15px">{{runLabel}}</button>
+                </div>
+              </template>
+            </section>
+
+            <section class="pnl" style="flex:1;min-width:0" aria-label="Step details">
+              <template data-if="{{noSelection}}">
+                <p class="hint">Select a step to edit its parameters, or add a command.</p>
+              </template>
+
+              <template data-if="{{adding}}">
+                <div class="row" style="gap:10px">
+                  <div style="font-weight:600">Add command</div>
+                  <div style="flex:1"></div>
+                  <div class="path-switch" role="group" aria-label="Command path" style="width:180px">
+                    <button class="seg {{debugCls}}" type="button" onClick="{{toDebug}}" aria-pressed="{{isDebug}}">Debug</button>
+                    <button class="seg {{radioCls}}" type="button" onClick="{{toRadio}}" aria-pressed="{{isRadio}}">Radio</button>
+                  </div>
+                </div>
+                <template data-if="{{compError}}">
+                  <p role="alert" class="msg-err">{{compError}}</p>
+                </template>
+                <label class="lbl">Component
+                  <select id="add-component" onChange="{{pickComponent}}">
+                    <option value="" selected="{{noComponent}}">Select a component</option>
+                    <template data-for="{{compOptions}}" data-as="c">
+                      <option value="{{c.key}}" selected="{{c.sel}}">{{c.name}}</option>
+                    </template>
+                  </select>
+                </label>
+                <span class="srch"><span class="i i-search"></span><input id="command-search" type="search" placeholder="Search commands" aria-label="Search commands"
+                  value="{{cmdQuery}}" onInput="{{searchCmds}}" disabled="{{noComponent}}"></span>
+                <template data-if="{{cmdLoading}}"><p class="hint">Loading commands…</p></template>
+                <template data-if="{{cmdError}}"><p role="alert" class="msg-err">{{cmdError}}</p></template>
+                <template data-if="{{noCmdMatches}}"><p class="hint">No matching commands.</p></template>
+                <div class="lst">
+                  <template data-for="{{cmds}}" data-as="c">
+                    <button class="pk" type="button" onClick="{{c.pick}}" title="{{c.description}}">
+                      {{c.name}}
+                      <template data-if="{{c.hazardous}}"><span class="st" style="margin-left:auto">HAZARDOUS</span></template>
+                    </button>
+                  </template>
+                </div>
+              </template>
+
+              <template data-if="{{step}}">
+                <div class="cform">
+                  <div class="chead">
+                    <span class="hint" style="font-size:12px">Step {{step.n}} · {{step.component}}</span>
+                    <div style="font:600 16px 'IBM Plex Mono',monospace">{{step.name}}</div>
+                    <template data-if="{{step.description}}"><p class="hint" style="margin-top:4px">{{step.description}}</p></template>
+                  </div>
+                  <template data-if="{{step.hazardous}}">
+                    <div class="hazard" role="note"><strong>Hazardous command.</strong> {{step.hazardText}}</div>
+                  </template>
+                  <label class="check"><input type="checkbox" checked="{{step.required}}" onChange="{{step.toggleRequired}}"> Required: stop the run if this step isn't sent</label>
+                  <template data-if="{{step.result}}">
+                    <p class="{{step.resultCls}}" role="status">{{step.result}}</p>
+                  </template>
+                  <template data-if="{{defLoading}}"><p class="hint">Loading command details…</p></template>
+                  <template data-if="{{defError}}"><p role="alert" class="msg-err">{{defError}}</p></template>
+                  <template data-if="{{noParams}}"><p class="hint">This command takes no parameters.</p></template>
+                  <div class="prm">
+                    <template data-for="{{fields}}" data-as="f">
+                      <div class="pcard {{f.cardCls}}">
+                        <div class="row" style="gap:8px">
+                          <label for="{{f.id}}">{{f.name}}</label>
+                          <template data-if="{{f.required}}"><span class="req">Required</span></template>
+                        </div>
+                        <template data-if="{{f.description}}"><p class="hint">{{f.description}}</p></template>
+                        <template data-if="{{f.isSelect}}">
+                          <select id="{{f.id}}" name="{{f.name}}" onChange="{{f.onChange}}" aria-invalid="{{f.invalid}}" aria-describedby="{{f.errorId}}">
+                            <template data-for="{{f.options}}" data-as="o">
+                              <option value="{{o.value}}" selected="{{o.sel}}">{{o.label}}</option>
+                            </template>
+                          </select>
+                        </template>
+                        <template data-if="{{f.isInput}}">
+                          <input id="{{f.id}}" name="{{f.name}}" type="{{f.type}}" inputmode="{{f.inputmode}}"
+                            class="{{f.inputCls}}" placeholder="{{f.placeholder}}" value="{{f.value}}"
+                            aria-invalid="{{f.invalid}}" aria-describedby="{{f.errorId}}"
+                            onInput="{{f.onInput}}" onChange="{{f.onChange}}" autocomplete="off" spellcheck="false">
+                        </template>
+                        <template data-if="{{f.error}}"><p class="msg-err" id="{{f.errorId}}" role="alert">{{f.error}}</p></template>
+                        <dl class="meta">
+                          <template data-if="{{f.range}}"><dt>Range</dt><dd>{{f.range}}</dd></template>
+                          <template data-if="{{f.defaultText}}"><dt>Default</dt><dd>{{f.defaultText}}</dd></template>
+                          <template data-if="{{f.unitsOnly}}"><dt>Units</dt><dd>{{f.units}}</dd></template>
+                          <template data-if="{{f.conversion}}"><dt>Converted</dt><dd>{{f.conversion}}</dd></template>
+                        </dl>
+                      </div>
+                    </template>
+                  </div>
+                  <div class="row cactions">
+                    <div style="flex:1"></div>
+                    <button class="btn sm" type="button" onClick="{{step.remove}}">Remove step</button>
+                  </div>
+                </div>
+              </template>
+            </section>
+          </div>
+        </main>
+      </div>
+    </div>
+  </template>
+
+  <script src="assets/js/cos3-runtime.js"></script>
+  <script src="assets/js/command-form.js"></script>
+  <script src="assets/js/command-ui.js"></script>
+  <script src="assets/js/api.js"></script>
+  <script src="assets/js/layout.js"></script>
+  <script>
+    const {STATUS_LABELS, matches, searchHandler, rerenderKeepingFocus, valuesText} = COS3.commandUi;
+
+    const toStep = (s) => ({
+      target: s.target, name: s.name, values: {...(s.values || {})}, required: !!s.required,
+      component: s.component || null, errors: {}, check: null, result: null
+    });
+    const defKey = (s) => `${s.target} ${s.name}`;
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+    class Component extends DCLogic {
+      constructor(props) {
+        super(props);
+        this.state = {
+          list: [], listLoaded: false, listError: null, query: '',
+          current: null, dirty: false, sel: null,
+          status: null, statusBad: false, busy: false, confirm: null,
+          comps: [], compError: null, compSel: null, path: 'DEBUG',
+          cmds: null, cmdLoading: false, cmdError: null, cmdQuery: '',
+          defs: {}
+        };
+        this.search = searchHandler(this, 'query');
+        this.searchCmds = searchHandler(this, 'cmdQuery');
+      }
+
+      componentDidMount() {
+        this.loadList();
+        this.loadComponents();
+        window.addEventListener('cos3:logged-in', () => this.loadCommands());
+        window.addEventListener('beforeunload', (e) => { if (this.state.dirty) e.preventDefault(); });
+      }
+
+      say(status, bad = false) {
+        this.setState({status, statusBad: bad});
+      }
+
+      body() {
+        const c = this.state.current;
+        return {
+          name: c.name, description: c.description,
+          steps: c.steps.map(({target, name, values, required}) => ({target, name, values, required}))
+        };
+      }
+
+      async loadList() {
+        const res = await COS3.api.procedures();
+        if (res.error) return this.setState({listError: res.error, listLoaded: true});
+        this.setState({list: res.procedures, listLoaded: true, listError: null});
+      }
+
+      async loadComponents() {
+        const res = await COS3.api.components();
+        if (res.error) return this.setState({compError: res.error});
+        this.setState({comps: res.spacecraft ? res.spacecraft.components : []});
+      }
+
+      async loadCommands() {
+        const {compSel, path} = this.state;
+        if (!compSel) return;
+        this.setState({cmds: null, cmdLoading: true, cmdError: null});
+        const res = await COS3.api.commands(compSel, path);
+        if (compSel !== this.state.compSel || path !== this.state.path) return;
+        if (res.error) return this.setState({cmdLoading: false, cmdError: res.error});
+        this.setState({cmdLoading: false, cmds: res.commands,
+          cmdError: res.commands.length ? null : 'This component has no commands.'});
+      }
+
+      async loadDef(step) {
+        const key = defKey(step);
+        if (this.state.defs[key]) return this.state.defs[key];
+        this.setState({defs: {...this.state.defs, [key]: {loading: true}}});
+        const res = await COS3.api.command(step.target, step.name);
+        const def = res.error ? {error: res.error} : res;
+        this.setState({defs: {...this.state.defs, [key]: def}});
+        return def;
+      }
+
+      discardOk() {
+        return !this.state.dirty || window.confirm('Discard your unsaved changes to this procedure?');
+      }
+
+      open(current, extra = {}) {
+        this.setState({current, sel: null, confirm: null, dirty: false, status: null, ...extra});
+      }
+
+      async openSaved(file) {
+        if (!this.discardOk()) return;
+        const res = await COS3.api.procedure(file);
+        if (res.error) return this.say(res.error, true);
+        this.open({file, name: res.name, description: res.description, steps: res.steps.map(toStep)});
+      }
+
+      create() {
+        if (!this.discardOk()) return;
+        this.open({file: null, name: '', description: '', steps: []}, {sel: 'add'});
+      }
+
+      importFile(e) {
+        const input = e.target;
+        const file = input.files && input.files[0];
+        if (!file || !this.discardOk()) return;
+        file.text().then((text) => {
+          const data = JSON.parse(text);
+          if (!data || !Array.isArray(data.steps)) throw new Error('missing steps');
+          this.open({file: null, name: data.name || '', description: data.description || '', steps: data.steps.map(toStep)},
+            {dirty: true, status: `Imported ${file.name}. Save it to keep it.`});
+        }).catch(() => this.say(`${file.name} isn't a procedure file.`, true));
+        input.value = '';
+      }
+
+      exportFile() {
+        const c = this.state.current;
+        const slug = (c.name || 'procedure').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'procedure';
+        COS3.api.download(c.file || `${slug}.json`, this.body());
+      }
+
+      edited(patch = {}) {
+        for (const s of this.state.current.steps) { s.check = null; s.result = null; }
+        this.setState({dirty: true, confirm: null, status: null, ...patch});
+      }
+
+      async save() {
+        const c = this.state.current;
+        this.setState({busy: true});
+        const res = await COS3.api.saveProcedure(this.body(), c.file);
+        this.setState({busy: false});
+        if (res.error) return this.say(res.error, true);
+        c.file = res.file;
+        this.setState({dirty: false, status: `Saved ${res.procedure.name}.`, statusBad: false});
+        this.loadList();
+      }
+
+      async remove() {
+        const c = this.state.current;
+        if (!window.confirm(`Delete ${c.name}? This removes ${c.file} from procedures/.`)) return;
+        const res = await COS3.api.deleteProcedure(c.file);
+        if (res.error) return this.say(res.error, true);
+        this.open(null, {status: `Deleted ${c.name}.`});
+        this.loadList();
+      }
+
+      async addCommand(cmd) {
+        const def = await this.loadDef(cmd);
+        if (def.error) return this.say(def.error, true);
+        const values = Object.fromEntries(
+          Object.entries(COS3.commandForm.defaults(def)).filter(([, v]) => v !== ''));
+        const steps = this.state.current.steps;
+        steps.push(toStep({target: cmd.target, name: cmd.name, values, component: this.state.compSel}));
+        this.edited({sel: steps.length - 1});
+      }
+
+      async selectStep(i) {
+        this.setState({sel: i});
+        this.loadDef(this.state.current.steps[i]);
+      }
+
+      removeStep(i) {
+        this.state.current.steps.splice(i, 1);
+        this.edited({sel: null});
+      }
+
+      async fieldChanged(step, param, value) {
+        step.values[param.name] = value;
+        for (const s of this.state.current.steps) { s.check = null; s.result = null; }
+        const res = await COS3.api.validateCommand(step.target, step.name, {...step.values});
+        if (!res.error) step.errors = res.errors;
+        rerenderKeepingFocus(() => this.setState({dirty: true, confirm: null}));
+      }
+
+      applyCheck(results) {
+        this.state.current.steps.forEach((s, i) => { s.check = results[i] || null; s.result = null; });
+      }
+
+      async run(confirmHazardous = false) {
+        const steps = this.state.current.steps;
+        this.setState({busy: true, confirm: null, status: 'Running…', statusBad: false});
+        const res = await COS3.api.runProcedure(this.body(), confirmHazardous);
+        this.setState({busy: false});
+
+        if (res.status === 409 && res.steps) {
+          this.applyCheck(res.steps);
+          const confirm = res.steps.map((s, i) => s.hazard && {n: i + 1, name: steps[i].name, reason: s.hazard}).filter(Boolean);
+          return this.setState({confirm, status: 'Waiting for confirmation.', statusBad: false});
+        }
+        if (res.status === 400 && res.steps) {
+          this.applyCheck(res.steps);
+          return this.say('Fix the marked steps before running.', true);
+        }
+        if (res.error) return this.say(res.error, true);
+
+        steps.forEach((s, i) => { s.result = res.steps[i]; s.check = null; });
+        const sent = res.steps.filter((r) => r.status === 'sent').length;
+        if (res.completed) return this.say(`Ran ${plural(steps.length, 'step')}: ${sent} sent.`);
+        const skipped = res.steps.findIndex((r) => r.status === 'skipped');
+        this.say(`Stopped at step ${skipped === -1 ? steps.length : skipped}: ${sent} of ${steps.length} sent.`, true);
+      }
+
+      renderVals() {
+        const s = this.state;
+        const c = s.current;
+        const compNames = Object.fromEntries(s.comps.map((x) => [x.key, x.name]));
+        const compName = (step) => compNames[step.component] || step.component || step.target;
+
+        const procs = s.list.filter((p) => matches(s.query, p.name, p.description)).map((p) => ({
+          name: p.name,
+          description: p.description,
+          meta: `${plural(p.steps, 'step')} · ${p.components.map((k) => compNames[k] || k).join(', ')}`,
+          cls: c && c.file === p.file ? 'on' : '',
+          pick: () => this.openSaved(p.file)
+        }));
+
+        const steps = c ? c.steps.map((st, i) => {
+          const r = st.result;
+          const problem = (st.check && st.check.error) || (r && r.error) || null;
+          return {
+            n: i + 1,
+            name: st.name,
+            sub: `${compName(st)} · ${valuesText(st.values)}${st.required ? ' · Required' : ''}`,
+            cls: [s.sel === i ? 'on' : '', (st.check && st.check.error) || Object.keys(st.errors).length ? 'bad' : ''].join(' '),
+            problem,
+            hazard: !!(st.check && st.check.hazard),
+            status: r ? r.status : '',
+            statusLabel: r ? STATUS_LABELS[r.status] || r.status : '',
+            pick: () => this.selectStep(i)
+          };
+        }) : [];
+
+        const selected = c && typeof s.sel === 'number' ? c.steps[s.sel] : null;
+        const def = selected ? s.defs[defKey(selected)] : null;
+        const ready = def && !def.loading && !def.error ? def : null;
+        let step = null;
+        if (selected) {
+          const i = s.sel;
+          const r = selected.result;
+          step = {
+            n: i + 1,
+            name: selected.name,
+            component: compName(selected),
+            description: ready ? ready.description : '',
+            hazardous: !!(ready && ready.hazardous),
+            hazardText: (ready && ready.hazardousDescription) || 'Running it will need an explicit confirmation.',
+            required: selected.required,
+            result: r ? `${STATUS_LABELS[r.status] || r.status}${r.error ? `: ${r.error}` : ''}` : null,
+            resultCls: r && r.status !== 'sent' ? 'msg-err' : 'hint',
+            toggleRequired: (e) => { selected.required = e.target.checked; this.edited(); },
+            remove: () => this.removeStep(i)
+          };
+        }
+        const fields = ready ? ready.parameters.map((p) => Object.assign(
+          COS3.commandForm.toField(p, selected.values[p.name] ?? '', selected.errors[p.name]), {
+            onInput: (e) => { selected.values[p.name] = e.target.value; },
+            onChange: (e) => this.fieldChanged(selected, p, e.target.value)
+          })) : [];
+
+        const adding = !!c && s.sel === 'add';
+        const cmds = (s.cmds || []).filter((x) => matches(s.cmdQuery, x.name, x.description)).map((x) => ({
+          name: x.name, description: x.description, hazardous: x.hazardous,
+          pick: () => this.addCommand(x)
+        }));
+        const setPath = (path) => () => {
+          if (path === s.path) return;
+          this.setState({path});
+          this.loadCommands();
+        };
+
+        return {
+          status: s.status,
+          statusCls: s.statusBad ? 'msg-err' : 'hint',
+          busy: s.busy,
+          cantRun: s.busy || !c || !c.steps.length,
+          runLabel: s.busy ? 'Running…' : 'Run',
+          run: () => this.run(),
+          confirm: s.confirm,
+          cancelConfirm: () => this.setState({confirm: null, status: 'Not run.', statusBad: false}),
+          acceptConfirm: () => this.run(true),
+
+          query: s.query,
+          search: this.search,
+          procs,
+          listError: s.listError,
+          listEmpty: s.listLoaded && !s.listError && s.list.length === 0,
+          create: () => this.create(),
+          importFile: (e) => this.importFile(e),
+
+          noProcedure: !c,
+          current: c,
+          dirty: s.dirty,
+          setName: (e) => { c.name = e.target.value; },
+          setDescription: (e) => { c.description = e.target.value; },
+          markDirty: () => this.edited(),
+          steps,
+          stepCount: c ? plural(c.steps.length, 'command') : '',
+          noSteps: !!c && c.steps.length === 0,
+          startAdd: () => this.setState({sel: 'add'}),
+          exportFile: () => this.exportFile(),
+          save: () => this.save(),
+          remove: () => this.remove(),
+
+          noSelection: !adding && !selected,
+          adding,
+          compError: s.compError,
+          compOptions: s.comps.map((x) => ({key: x.key, name: x.name, sel: x.key === s.compSel})),
+          noComponent: !s.compSel,
+          pickComponent: (e) => { this.setState({compSel: e.target.value || null, cmdQuery: ''}); this.loadCommands(); },
+          cmdQuery: s.cmdQuery,
+          searchCmds: this.searchCmds,
+          cmds,
+          cmdLoading: s.cmdLoading,
+          cmdError: s.cmdError,
+          noCmdMatches: (s.cmds || []).length > 0 && cmds.length === 0,
+          isDebug: s.path === 'DEBUG', isRadio: s.path === 'RADIO',
+          debugCls: s.path === 'DEBUG' ? 'on' : '', radioCls: s.path === 'RADIO' ? 'on' : '',
+          toDebug: setPath('DEBUG'), toRadio: setPath('RADIO'),
+
+          step,
+          defLoading: !!(def && def.loading),
+          defError: def && def.error,
+          noParams: !!ready && ready.parameters.length === 0,
+          fields
+        };
+      }
+    }
+
+    COS3.mount(Component, {});
+  </script>
+</body>
+
+</html>

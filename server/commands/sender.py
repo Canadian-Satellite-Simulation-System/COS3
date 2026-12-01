@@ -59,7 +59,7 @@ def _path(target):
     return "RADIO" if target.endswith("_RADIO") else "DEBUG"
 
 
-def _entered(raw_values):
+def entered_values(raw_values):
     """The values worth showing in the history: as typed, blank ones left out."""
     return {k: str(v) for k, v in (raw_values or {}).items() if v is not None and str(v).strip() != ""}
 
@@ -70,7 +70,7 @@ class CommandSender:
         self._catalog = catalog
         self._history = history
 
-    def send(self, target, name, raw_values, confirm_hazardous=False, resend_of=None):
+    def send(self, target, name, raw_values, confirm_hazardous=False, resend_of=None, procedure=None):
         """Validate, check hazards, send and record. See the module docstring."""
         definition = self._catalog.get_command(target, name)  # UnknownCommand / CosmosError
         values, errors = validate(definition, raw_values)
@@ -82,8 +82,8 @@ class CommandSender:
             raise ConfirmationRequired(reason)
         confirmed = bool(reason) and confirm_hazardous
 
-        record = dict(target=target, name=name, path=_path(target), values=_entered(raw_values),
-                      hazardous_confirmed=confirmed, resend_of=resend_of)
+        record = dict(target=target, name=name, path=_path(target), values=entered_values(raw_values),
+                      hazardous_confirmed=confirmed, resend_of=resend_of, procedure=procedure)
         try:
             self._client.send_command(target, name, to_cosmos(values), hazardous_confirmed=confirmed)
         except HazardousCommand as err:
